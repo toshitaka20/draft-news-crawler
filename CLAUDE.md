@@ -23,6 +23,12 @@ PYTHONPATH=. venv/bin/python3 main_pro_aspiring.py --dry-run    # DB・Issueに�
 # 選手候補の昇格（Phase 6）。リサーチ・JSON作成は Claude Code が担当
 PYTHONPATH=. venv/bin/python3 main_promote.py --mode list                                       # 候補一覧（pending）
 PYTHONPATH=. venv/bin/python3 main_promote.py --mode promote --file output/promote_drafts/xxx.json  # import+commit一発
+
+# 成績の取り込み（連盟公式 → 一球速報 → バーチャル高校野球の順。先の出どころの行は後のもので上書きしない）
+PYTHONPATH=. venv/bin/python3 main_stats.py --league big6 --dry-run          # big6 / tohto / shuto / kansai
+PYTHONPATH=. venv/bin/python3 main_stats_ikkyu.py --dry-run --player 織田翔希  # 1人だけ試す
+PYTHONPATH=. venv/bin/python3 main_stats_ikkyu.py                             # ドラフト今年以降の全選手（約1時間）
+PYTHONPATH=. venv/bin/python3 main_stats_asahi.py --dry-run                   # 一球速報に無い高校生を朝日で埋める
 ```
 
 ## 実行時の注意
