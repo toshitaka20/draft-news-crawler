@@ -75,9 +75,38 @@ def loose_comment_key(comment: Optional[str]) -> str:
     緩い重複判定キー。句読点・記号・空白・鉤括弧をすべて除去し、文字（かな漢字英数）だけ残す。
     末尾の「。」有無やYahoo転載時の体裁差で取りこぼさないようにする目的。
     """
-    text = normalize_comment_text(comment).lower()
+    # 全角英数（１００など）と半角を同一視するため NFKC で寄せる。
+    text = unicodedata.normalize('NFKC', normalize_comment_text(comment)).lower()
     # 文字・数字（CJK含む）以外（句読点・記号・空白）をすべて除去。
     return re.sub(r'[^0-9a-z぀-ヿ㐀-鿿ｦ-ﾟ]', '', text)
+
+
+def _bigrams(text: str) -> set:
+    return {text[i:i + 2] for i in range(len(text) - 1)}
+
+
+# 言い回し違いの同じ発言とみなす下限（短い方の2文字組のうち、長い方にも含まれる割合）。
+COMMENT_OVERLAP_THRESHOLD = 0.8
+# これより短いコメント（緩いキーの文字数）は言い回し判定をしない（「いい選手」同士などの誤統合を防ぐ）。
+COMMENT_OVERLAP_MIN_LENGTH = 10
+
+
+def comment_covered_by(short: Optional[str], long: Optional[str]) -> bool:
+    """
+    short の発言が long にほぼ含まれているか。新聞ごとに句読点・助詞・数字表記が少し違う
+    同じ発言（例: 全文を載せた記事と一部だけ載せた記事）を重複とみなすための判定。
+    """
+    a, b = loose_comment_key(short), loose_comment_key(long)
+    if not a or not b or len(a) > len(b):
+        return False
+    if a in b:
+        return True
+    if len(a) < COMMENT_OVERLAP_MIN_LENGTH:
+        return False
+    grams = _bigrams(a)
+    if not grams:
+        return False
+    return len(grams & _bigrams(b)) / len(grams) >= COMMENT_OVERLAP_THRESHOLD
 
 
 def normalize_school_key(team_name: Optional[str]) -> Optional[str]:
@@ -240,6 +269,75 @@ def normalize_team_key(team_name: Optional[str]) -> Optional[str]:
         if known_name in name:
             return TEAM_NAME_TO_KEY[known_name]
     return None
+
+
+# スカウトコメントの球団。サイト（Draft-Watch の TEAM_ABBREVIATIONS）が知っているキーへ寄せる。
+MLB_TEAM_NAME_TO_KEY = {
+    'ダイヤモンドバックス': 'dbacks', 'Dバックス': 'dbacks', 'diamondbacks': 'dbacks', 'dbacks': 'dbacks',
+    'ブレーブス': 'braves', 'braves': 'braves',
+    'オリオールズ': 'orioles', 'orioles': 'orioles',
+    'レッドソックス': 'redsox', 'redsox': 'redsox',
+    'ホワイトソックス': 'whitesox', 'whitesox': 'whitesox',
+    'カブス': 'cubs', 'cubs': 'cubs',
+    'レッズ': 'reds', 'reds': 'reds',
+    'ガーディアンズ': 'guardians', 'guardians': 'guardians',
+    'ロッキーズ': 'rockies', 'rockies': 'rockies',
+    'タイガース': 'tigers_mlb', 'tigers_mlb': 'tigers_mlb',
+    'アストロズ': 'astros', 'astros': 'astros',
+    'ロイヤルズ': 'royals', 'royals': 'royals',
+    'エンゼルス': 'angels', 'angels': 'angels',
+    'ドジャース': 'dodgers', 'dodgers': 'dodgers',
+    'マーリンズ': 'marlins', 'marlins': 'marlins',
+    'ブルワーズ': 'brewers', 'brewers': 'brewers',
+    'ツインズ': 'twins', 'twins': 'twins',
+    'ヤンキース': 'yankees', 'yankees': 'yankees',
+    'メッツ': 'mets', 'mets': 'mets',
+    'アスレチックス': 'athletics', 'athletics': 'athletics',
+    'フィリーズ': 'phillies', 'phillies': 'phillies',
+    'パイレーツ': 'pirates', 'pirates': 'pirates',
+    'パドレス': 'padres', 'padres': 'padres',
+    'ジャイアンツ': 'giants_mlb', 'giants_mlb': 'giants_mlb',
+    'マリナーズ': 'mariners', 'mariners': 'mariners',
+    'カージナルス': 'cardinals', 'cardinals': 'cardinals',
+    'レイズ': 'rays', 'rays': 'rays',
+    'レンジャーズ': 'rangers', 'rangers': 'rangers',
+    'ブルージェイズ': 'bluejays', 'bluejays': 'bluejays',
+    'ナショナルズ': 'nationals', 'nationals': 'nationals',
+}
+# NPBの英語キーの言い換え
+_NPB_KEY_ALIAS = {'seibu': 'lions', 'softbank': 'hawks', 'softbankhawks': 'hawks', 'orix': 'buffaloes'}
+# 球団を特定しないメジャー（サイトでは文字のまま「MLB」と出る）
+_VAGUE_MLB = {'mlb', 'メジャー', 'メジャーリーグ', '大リーグ', '米球団', 'ナ・リーグ', 'ア・リーグ', 'ナリーグ', 'アリーグ'}
+_MLB_PREFIX_RE = re.compile(r'^(?:米国?|mlb|大リーグ|メジャー)[・\s]*', re.IGNORECASE)
+
+
+def normalize_scout_team(team_name: Optional[str]) -> str:
+    """
+    スカウトコメントの球団表記をサイトのキーへそろえる。
+    NPB12球団 → giants 等、メジャーの球団名（日本語・英語・「米」「MLB」付き）→ padres 等、
+    球団を特定しないメジャー → 'MLB'、それ以外（NPB・リーグ単位・不明・学校など）→ 'other'。
+    """
+    raw = unicodedata.normalize('NFKC', (team_name or '')).strip()
+    if not raw:
+        return 'other'
+    low = re.sub(r'\s+', '', raw).lower()
+    if low in ALL_NPB_TEAM_KEYS or low == 'other':
+        return low
+    if low in _NPB_KEY_ALIAS:
+        return _NPB_KEY_ALIAS[low]
+    npb = TEAM_NAME_TO_KEY.get(raw)
+    if npb:
+        return npb
+    stripped = _MLB_PREFIX_RE.sub('', raw)
+    for cand in (raw, stripped, low, stripped.lower()):
+        if cand in MLB_TEAM_NAME_TO_KEY:
+            return MLB_TEAM_NAME_TO_KEY[cand]
+    if low in _VAGUE_MLB:
+        return 'MLB'
+    npb = normalize_team_key(raw)
+    if npb:
+        return npb
+    return 'other'
 
 
 def normalize_player_key(name: Optional[str]) -> Optional[str]:
