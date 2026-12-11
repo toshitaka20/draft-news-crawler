@@ -2005,6 +2005,43 @@ class SupabaseScoutCommentInserter:
             print(f"[重複チェックエラー] {e}")
             return False  # エラーの場合は重複としない
 
+    def find_comment_overlaps(self, comment: str, team_name: str,
+                              player_id: Optional[str] = None,
+                              player_candidate_id: Optional[str] = None) -> Tuple[bool, List[str]]:
+        """
+        同じ選手の既存コメントと、言い回し違いの同じ発言かを調べる。
+        新聞ごとに句読点・助詞・数字表記が少し違う同じ発言や、全文と一部だけの記事を重複とみなす。
+        戻り値: (新しいコメントが既存にほぼ含まれる＝入れない, 新しいコメントにほぼ含まれる既存の id 一覧＝置き換える)
+        選手が特定できないもの（player_id も player_candidate_id も無い）は対象外。
+        """
+        if self.dummy_mode or not (player_id or player_candidate_id):
+            return False, []
+
+        from utils import comment_covered_by, normalize_scout_team
+        try:
+            query = self.supabase.table('scout_comments').select('id,comment,team_name')
+            if player_id:
+                query = query.eq('player_id', player_id)
+            else:
+                query = query.eq('player_candidate_id', player_candidate_id)
+            existing = query.execute().data or []
+        except Exception as e:
+            print(f"[重複チェックエラー] {e}")
+            return False, []
+
+        team = normalize_scout_team(team_name)
+        replace_ids: List[str] = []
+        for row in existing:
+            other = normalize_scout_team(row.get('team_name'))
+            # 球団がはっきり違う発言は別物として残す（other / MLB は球団不明なので比べる）
+            if team != other and team not in ('other', 'MLB') and other not in ('other', 'MLB'):
+                continue
+            if comment_covered_by(comment, row.get('comment')):
+                return True, []
+            if comment_covered_by(row.get('comment'), comment):
+                replace_ids.append(row['id'])
+        return False, replace_ids
+
     def lookup_candidate_ids(self, scout_rows: List[List[str]]) -> Dict[Tuple[str, str], str]:
         """(player_name, source_url) から player_candidate_id を取得"""
         if self.dummy_mode or not scout_rows:
@@ -2066,26 +2103,48 @@ class SupabaseScoutCommentInserter:
             return True
         
         try:
-            from utils import normalize_comment_text
+            from utils import normalize_comment_text, normalize_scout_team
             # 鉤括弧（「」）の有無を統一して保存する。
             comment = normalize_comment_text(scout_data['comment'])
+            # 球団はサイトのキー（giants / padres / other など）にそろえる。
+            team_name = normalize_scout_team(scout_data.get('team_name'))
+
+            # AIが「コメントなし」を行として返したもの（記者の選手紹介文など）は入れない。
+            if 'コメントなし' in (
+                (scout_data.get('scout_name') or '').strip(),
+                (scout_data.get('team_name') or '').strip(),
+                comment,
+            ):
+                print(f"[スキップ] コメントなしの行: {scout_data.get('player_name', 'Unknown')}")
+                return False
 
             # 重複チェック（同一選手の同内容コメントを鉤括弧・空白無視で判定）
             if self.check_duplicate_comment(
                 comment,
                 scout_data['scout_name'],
-                scout_data['team_name'],
+                team_name,
                 player_id=scout_data.get('player_id'),
                 player_candidate_id=scout_data.get('player_candidate_id'),
             ):
                 return False  # 重複の場合はINSERTしない
+
+            # 言い回し違いの同じ発言（別の新聞・全文と一部）を調べる
+            covered, replace_ids = self.find_comment_overlaps(
+                comment,
+                team_name,
+                player_id=scout_data.get('player_id'),
+                player_candidate_id=scout_data.get('player_candidate_id'),
+            )
+            if covered:
+                print(f"[重複検出] 既存コメントとほぼ同じ発言: {scout_data.get('player_name', 'Unknown')}")
+                return False
 
             # INSERT実行
             insert_data = {
                 'player_id': scout_data.get('player_id'),
                 'player_candidate_id': scout_data.get('player_candidate_id'),
                 'player_name': scout_data.get('player_name'),
-                'team_name': scout_data['team_name'],
+                'team_name': team_name,
                 'scout_name': scout_data['scout_name'],
                 'comment': comment,
                 'published_at': scout_data.get('published_at'),
@@ -2096,6 +2155,13 @@ class SupabaseScoutCommentInserter:
             
             if response.data:
                 print(f"[INSERT成功] 選手: {scout_data.get('player_name', 'Unknown')}, スカウト: {scout_data['scout_name']}")
+                if replace_ids:
+                    # 新しいコメントの一部だけを載せていた既存の行は、全文の方に置き換える
+                    try:
+                        self.supabase.table('scout_comments').delete().in_('id', replace_ids).execute()
+                        print(f"[置き換え] 一部だけの既存コメント {len(replace_ids)} 件を削除")
+                    except Exception as e:
+                        print(f"[置き換えエラー] {e}")
                 return True
             else:
                 print(f"[INSERT失敗] 選手: {scout_data.get('player_name', 'Unknown')}")

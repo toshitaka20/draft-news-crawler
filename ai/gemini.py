@@ -537,17 +537,13 @@ def process_scout_visits_with_ai(articles: List[Dict[str, Any]]) -> List[Dict[st
     return processed_articles
 
 
-# scout_comments.team_name の表記ゆれ（英語キー）→ NPB12球団 team_key の補正。
-_SCOUT_TEAM_KEY_ALIAS = {'seibu': 'lions'}
-
-
 def _scout_team_to_npb_key(scout_team: Optional[str]) -> Optional[str]:
     """
     スカウトコメントの球団表記（既に giants/hawks 等の team_key で格納されている）を
     NPB12球団の team_key へ寄せる。other / MLB / 不明 / リーグ・代表単位は None を返す。
     """
-    key = (scout_team or '').strip().lower()
-    key = _SCOUT_TEAM_KEY_ALIAS.get(key, key)
+    from utils import normalize_scout_team
+    key = normalize_scout_team(scout_team)
     return key if key in ALL_NPB_TEAM_KEYS else None
 
 
