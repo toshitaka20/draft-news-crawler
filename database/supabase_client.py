@@ -37,6 +37,10 @@ def _init_supabase_client(dummy_mode: bool = False) -> Tuple[bool, Optional["Cli
         print("ダミーモードで動作します。")
         return True, None
 
+# 既存URLの重複チェックで見る期間（日）。一覧ページに出る記事はこれより新しい
+EXISTING_URL_DAYS = 60
+
+
 def _fetch_all_rows(build_query, page_size: int = 1000) -> List[Dict[str, Any]]:
     """
     Supabase は1リクエスト最大1000行で打ち切るため、ページングで全件取る。
@@ -115,17 +119,21 @@ class SupabaseCrawledArticleStore:
             },
         }
 
-    def get_existing_urls_by_source(self, source: str) -> Set[str]:
+    def get_existing_urls_by_source(self, source: str, recent_days: int = EXISTING_URL_DAYS) -> Set[str]:
         if self.dummy_mode or self.supabase is None:
             print(f"[DB] crawled_articles URL取得スキップ（ダミーモード）: {source}")
             return set()
 
+        # 一覧ページに出るのは新しい記事だけなので、重複チェックは直近 recent_days 日に保存したURLで足りる。
+        # 全件（Yahoo!だけで約1.6万件）を1日19回読むと Supabase の通信量（egress）が1日約12MBになっていた（2026-12-21）。
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=recent_days)).isoformat()
         try:
             rows = _fetch_all_rows(
                 lambda: self.supabase
                 .table('crawled_articles')
                 .select('url')
                 .eq('source', source)
+                .gte('created_at', cutoff)
                 .order('id')
             )
             urls = {row['url'] for row in rows if row.get('url')}
